@@ -193,6 +193,7 @@ class Sidebar(Document, DeskViews):
 		merged_from: DF.LongText | None
 		module: DF.Link | None
 		not_a_desk_shell: DF.Check
+		roles: DF.SmallText | None
 		standard: DF.Check
 		title: DF.Data
 	# end: auto-generated types
@@ -1957,7 +1958,7 @@ def get_sidebar_bases(modules: list[str]) -> dict[str, frappe._dict]:
 	documents = frappe.get_all(
 		"Sidebar",
 		filters={"module": ["in", modules], "not_a_desk_shell": 0},
-		fields=["name", "module", "title", "app", "header_icon"],
+		fields=["name", "module", "title", "app", "header_icon", "roles"],
 		order_by="name asc",
 	)
 
@@ -2091,6 +2092,7 @@ def get_sidebar_items(sidebar_names):
 			"navigate_to_tab",
 			"open_in_new_tab",
 			"is_default_module",
+			"roles",
 			# Read so the base can hide, which is what the editor's app layer writes. See
 			# `filter_sidebar_items`, which is where the value reaches the merge.
 			"hidden",
