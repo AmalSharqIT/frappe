@@ -1720,6 +1720,8 @@ def resolve_sidebar(shell: str, user: str, context: SidebarContext | None = None
 		raise ValueError(f"sidebar context is {context.user}'s, and cannot answer for {user}")
 
 	base = context.bases[shell]
+	if base.roles and not set(base.roles.splitlines()) & set(frappe.get_roles(user)):
+		return None
 	if base.module == PRIVATE_MODULE:
 		return resolve_private_sidebar(shell, user, context, base)
 
@@ -2092,10 +2094,10 @@ def get_sidebar_items(sidebar_names):
 			"navigate_to_tab",
 			"open_in_new_tab",
 			"is_default_module",
-			"roles",
 			# Read so the base can hide, which is what the editor's app layer writes. See
 			# `filter_sidebar_items`, which is where the value reaches the merge.
 			"hidden",
+			"roles",
 		],
 		order_by="idx asc",
 	):
@@ -2218,6 +2220,8 @@ def filter_sidebar_items(items, perm_ctx, check_permission: bool = True, keep_un
 
 	filtered = []
 	for key, item in unique.items():
+		if check_permission and item.roles and not set(item.roles.splitlines()) & set(frappe.get_roles(frappe.session.user)):
+			continue
 		unseen = visible is not None and id(item) not in visible
 		if unseen and not keep_unseen:
 			continue
