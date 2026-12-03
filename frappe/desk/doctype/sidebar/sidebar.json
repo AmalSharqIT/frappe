@@ -12,6 +12,7 @@
   "header_icon",
   "column_break_defn",
   "app",
+  "roles",
   "editor_roles",
   "allowed_item_types",
   "not_a_desk_shell",
@@ -112,12 +113,17 @@
    "fieldtype": "Table MultiSelect",
    "label": "Allowed Item Types",
    "options": "Sidebar Allowed Item Type"
+  },
+  {
+   "fieldname": "roles",
+   "fieldtype": "Small Text",
+   "label": "Roles"
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-30 12:00:00.000000",
+ "modified": "2026-11-30",
  "modified_by": "Administrator",
  "module": "Desk",
  "name": "Sidebar",

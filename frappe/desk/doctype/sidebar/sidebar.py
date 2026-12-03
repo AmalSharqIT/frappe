@@ -193,6 +193,7 @@ class Sidebar(Document, DeskViews):
 		merged_from: DF.LongText | None
 		module: DF.Link | None
 		not_a_desk_shell: DF.Check
+		roles: DF.SmallText | None
 		standard: DF.Check
 		title: DF.Data
 	# end: auto-generated types
@@ -1719,6 +1720,8 @@ def resolve_sidebar(shell: str, user: str, context: SidebarContext | None = None
 		raise ValueError(f"sidebar context is {context.user}'s, and cannot answer for {user}")
 
 	base = context.bases[shell]
+	if base.roles and not set(base.roles.splitlines()) & set(frappe.get_roles(user)):
+		return None
 	if base.module == PRIVATE_MODULE:
 		return resolve_private_sidebar(shell, user, context, base)
 
@@ -1957,7 +1960,7 @@ def get_sidebar_bases(modules: list[str]) -> dict[str, frappe._dict]:
 	documents = frappe.get_all(
 		"Sidebar",
 		filters={"module": ["in", modules], "not_a_desk_shell": 0},
-		fields=["name", "module", "title", "app", "header_icon"],
+		fields=["name", "module", "title", "app", "header_icon", "roles"],
 		order_by="name asc",
 	)
 
@@ -2094,6 +2097,7 @@ def get_sidebar_items(sidebar_names):
 			# Read so the base can hide, which is what the editor's app layer writes. See
 			# `filter_sidebar_items`, which is where the value reaches the merge.
 			"hidden",
+			"roles",
 		],
 		order_by="idx asc",
 	):
@@ -2216,6 +2220,8 @@ def filter_sidebar_items(items, perm_ctx, check_permission: bool = True, keep_un
 
 	filtered = []
 	for key, item in unique.items():
+		if check_permission and item.roles and not set(item.roles.splitlines()) & set(frappe.get_roles(frappe.session.user)):
+			continue
 		unseen = visible is not None and id(item) not in visible
 		if unseen and not keep_unseen:
 			continue
