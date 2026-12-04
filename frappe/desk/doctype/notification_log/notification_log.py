@@ -58,6 +58,8 @@ class NotificationLog(Document):
 			self.app = _resolve_app_for_doctype(self.document_type)
 
 	def after_insert(self):
+		from frappe.email.doctype.email_account.email_account import EmailAccount
+
 		frappe.publish_realtime(
 			"notification",
 			{
@@ -74,7 +76,7 @@ class NotificationLog(Document):
 			user=self.for_user,
 		)
 		set_notifications_as_unseen(self.for_user)
-		if is_email_notifications_enabled_for_type(self.for_user, self.type):
+		if is_email_notifications_enabled_for_type(self.for_user, self.type) and EmailAccount.find_outgoing():
 			try:
 				send_notification_email(self)
 			except frappe.OutgoingEmailError:
@@ -291,23 +293,22 @@ def get_notification_logs(limit: int = 20, read: int | None = None):
 
 @frappe.whitelist()
 def mark_all_as_read():
-	frappe.db.set_value(
-		"Notification Log",
-		{"read": 0, "for_user": frappe.session.user},
-		"read",
-		1,
-		update_modified=False,
-	)
+	_mark_as_read({})
 
 
 @frappe.whitelist()
 def mark_as_read(docname: str):
-	if frappe.flags.read_only or not docname:
+	if docname:
+		_mark_as_read({"name": str(docname)})
+
+
+def _mark_as_read(filters: dict):
+	if frappe.flags.read_only:
 		return
 
 	frappe.db.set_value(
 		"Notification Log",
-		{"name": str(docname), "for_user": frappe.session.user, "read": 0},
+		{**filters, "for_user": frappe.session.user, "read": 0},
 		"read",
 		1,
 		update_modified=False,

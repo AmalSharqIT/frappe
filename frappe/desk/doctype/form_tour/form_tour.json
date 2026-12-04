@@ -71,7 +71,7 @@
    "label": "Is Standard"
   },
   {
-   "depends_on": "eval: doc.ui_tour && doc.is_standard",
+   "depends_on": "eval: doc.is_standard",
    "fetch_from": "reference_doctype.module",
    "fetch_if_empty": 1,
    "fieldname": "module",
@@ -179,7 +179,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-06-14",
+ "modified": "2026-11-23",
  "modified_by": "Administrator",
  "module": "Desk",
  "name": "Form Tour",
