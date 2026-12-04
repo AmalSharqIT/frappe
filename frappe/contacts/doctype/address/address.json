@@ -166,7 +166,7 @@
  "icon": "map-pin-house",
  "idx": 5,
  "links": [],
- "modified": "2026-07-31",
+ "modified": "2026-12-04",
  "modified_by": "Administrator",
  "module": "Contacts",
  "name": "Address",
@@ -213,6 +213,12 @@
    "report": 1,
    "role": "System Manager",
    "share": 1,
+   "write": 1
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "role": "System Manager",
    "write": 1
   },
   {
