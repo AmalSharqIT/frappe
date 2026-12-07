@@ -15,6 +15,7 @@ frappe.ui.Notifications = class Notifications {
 	}
 
 	setup_browser_notifications() {
+		if (!("Notification" in window)) return;
 		if (Notification.permission === "default") {
 			Notification.requestPermission();
 		}
