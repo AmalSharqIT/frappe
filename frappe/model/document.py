@@ -15,7 +15,19 @@ from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from functools import wraps
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, Optional, Self, TypeAlias, TypeVar, Union, overload, override
+from typing import (
+	TYPE_CHECKING,
+	Any,
+	ClassVar,
+	Literal,
+	Optional,
+	Self,
+	TypeAlias,
+	TypeVar,
+	Union,
+	overload,
+	override,
+)
 
 from werkzeug.exceptions import NotFound
 
@@ -422,6 +434,8 @@ class _DocumentBase:
 class Document(_DocumentBase):
 	"""All controllers inherit from `Document`."""
 
+	insert_in_bulk: ClassVar[bool] = False
+
 	doctype: DF.Data
 	name: DF.Data | None
 	flags: frappe._dict[str, Any]
@@ -737,8 +751,7 @@ class Document(_DocumentBase):
 
 		# children
 		if not getattr(self.meta, "is_virtual", False):
-			for d in self.get_all_children():
-				d.db_insert()
+			db_insert_children(self)
 
 		self.reset_computed_child_tables()
 		self.run_method("after_insert")
@@ -2086,7 +2099,7 @@ class Document(_DocumentBase):
 			{
 				"doctype": "Comment",
 				"comment_type": comment_type,
-				"comment_email": comment_email or frappe.session.user,
+				"comment_email": comment_email,
 				"comment_by": comment_by,
 				"reference_doctype": self.doctype,
 				"reference_name": self.name,
@@ -2313,7 +2326,9 @@ class Document(_DocumentBase):
 		"""Return a list of Tags attached to this document"""
 		from frappe.desk.doctype.tag.tag import DocTags
 
-		return DocTags(self.doctype).get_tags(self.name).split(",")[1:]
+		tags = DocTags(self.doctype).get_tags(self.name)
+
+		return [tag for tag in tags.split(",") if tag]
 
 	def deferred_insert(self) -> None:
 		"""Push the document to redis temporarily and insert later.
@@ -2835,6 +2850,15 @@ class Document(_DocumentBase):
 		self.name = None
 		return self.db_insert()
 
+	def _set_name_and_owner_for_insert(self):
+		if not self.name:
+			# name will be set by document class in most cases
+			set_new_name(self)
+
+		if not self.creation:
+			self.creation = self.modified = now()
+			self.owner = self.modified_by = frappe.session.user
+
 	def db_insert(self, ignore_if_duplicate=False):
 		"""INSERT the document (with valid columns) in the database.
 
@@ -2843,9 +2867,7 @@ class Document(_DocumentBase):
 		                                        at database level (postgres, sqlite)
 		                                        in python (mariadb)
 		"""
-		if not self.name:
-			# name will be set by document class in most cases
-			set_new_name(self)
+		self._set_name_and_owner_for_insert()
 
 		conflict_handler = ""
 		returning = ""
@@ -2856,15 +2878,17 @@ class Document(_DocumentBase):
 			and frappe.db.db_type == "postgres"
 			and (self.flags.retry_count or 0) < 5
 		):
-			conflict_handler = "on conflict (name) do nothing"
 			if self.meta.autoname == "hash":
+				# A hash name that collides has to be regenerated, so only `name` may be skipped.
+				conflict_handler = "on conflict (name) do nothing"
 				returning = "RETURNING name"
+			else:
+				# Any unique index, not only the primary key: a doctype named after a unique field
+				# breaks both with one row. Letting postgres skip the row keeps the transaction
+				# usable, which catching the error below would not.
+				conflict_handler = "on conflict do nothing"
 		elif ignore_if_duplicate and frappe.db.db_type == "sqlite":
 			conflict_handler = "on conflict (name) do nothing"
-
-		if not self.creation:
-			self.creation = self.modified = now()
-			self.owner = self.modified_by = frappe.session.user
 
 		# if doctype is "DocType", don't insert null values as we don't know who is valid yet
 		d = self.get_valid_dict(
@@ -2905,20 +2929,21 @@ class Document(_DocumentBase):
 					raise frappe.DuplicateEntryError(self.doctype, self.name, e)
 
 			elif frappe.db.is_unique_key_violation(e):
-				if (
-					not ignore_if_duplicate
-					and frappe.db.db_type == "sqlite"
-					and frappe.db.exists(self.doctype, self.name)
-				):
-					frappe.msgprint(
-						_("{0} {1} already exists").format(_(self.doctype), frappe.bold(self.name)),
-						title=_("Duplicate Name"),
-						indicator="red",
-					)
-					raise frappe.DuplicateEntryError(self.doctype, self.name, e)
+				# A doctype named after a unique field breaks two indexes with one row, and which
+				# one the backend blames is its own choice: MariaDB says PRIMARY and is handled
+				# above, SQLite says the secondary index and arrives here. `ignore_if_duplicate`
+				# has to mean the same thing in both places.
+				if not ignore_if_duplicate:
+					if frappe.db.db_type == "sqlite" and frappe.db.exists(self.doctype, self.name):
+						frappe.msgprint(
+							_("{0} {1} already exists").format(_(self.doctype), frappe.bold(self.name)),
+							title=_("Duplicate Name"),
+							indicator="red",
+						)
+						raise frappe.DuplicateEntryError(self.doctype, self.name, e)
 
-				# unique constraint
-				self.show_unique_validation_message(e)
+					# unique constraint
+					self.show_unique_validation_message(e)
 
 			else:
 				raise
@@ -3816,6 +3841,64 @@ def bulk_insert(
 
 		if commit_chunks:
 			frappe.db.commit()
+
+
+BULK_INSERT_SAVEPOINT = "db_insert_in_bulk"
+BULK_INSERT_MIN_ROWS = 5
+
+
+def db_insert_children(doc: Document) -> None:
+	rows_in_bulk = {}
+	for d in doc.get_all_children():
+		if _can_insert_in_bulk(d):
+			rows_in_bulk.setdefault(d.doctype, []).append(d)
+		else:
+			d.db_insert()
+
+	for rows in rows_in_bulk.values():
+		db_insert_in_bulk(rows)
+
+
+def _can_insert_in_bulk(row: Document) -> bool:
+	controller = type(row)
+	return controller.insert_in_bulk and controller.db_insert is Document.db_insert
+
+
+def db_insert_in_bulk(rows: list[Document]) -> None:
+	if len(rows) < BULK_INSERT_MIN_ROWS or frappe.db.auto_commit_on_many_writes:
+		for row in rows:
+			row.db_insert()
+		return
+
+	for row in rows:
+		row._set_name_and_owner_for_insert()
+
+	transaction_writes = frappe.db.transaction_writes
+	frappe.db.savepoint(BULK_INSERT_SAVEPOINT)
+	try:
+		_insert_rows(rows)
+	except Exception as e:
+		if not (frappe.db.is_primary_key_violation(e) or frappe.db.is_unique_key_violation(e)):
+			raise
+
+		frappe.db.rollback(save_point=BULK_INSERT_SAVEPOINT)
+		frappe.db.release_savepoint(BULK_INSERT_SAVEPOINT)
+		frappe.db.transaction_writes = transaction_writes
+		for row in rows:
+			row.db_insert()
+		return
+
+	frappe.db.release_savepoint(BULK_INSERT_SAVEPOINT)
+	for row in rows:
+		row.set("__islocal", False)
+
+
+def _insert_rows(rows: list[Document]) -> None:
+	values = [row.get_valid_dict(convert_dates_to_str=True, ignore_virtual=True) for row in rows]
+	columns = list(values[0])
+	frappe.db.bulk_insert(
+		rows[0].doctype, columns, [[row_values[column] for column in columns] for row_values in values]
+	)
 
 
 def _document_values_generator(
