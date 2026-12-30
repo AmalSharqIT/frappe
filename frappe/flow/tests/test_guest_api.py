@@ -2,6 +2,7 @@
 # License: MIT. See LICENSE
 
 import hashlib
+from unittest.mock import patch
 
 import frappe
 from frappe.flow.api import guest
@@ -19,6 +20,7 @@ class TestGuestApi(ApiCase):
 
 	def setUp(self):
 		super().setUp()
+		self.enterContext(patch.object(frappe.db, "commit"))  # a tool call commits
 		frappe.get_doc(
 			{
 				"doctype": "Flow Tool",
@@ -28,7 +30,7 @@ class TestGuestApi(ApiCase):
 				"type": "Imported",
 				"import_path": "frappe.flow.tests.test_daemon_callback.whoami",
 			}
-		).insert()
+		).insert(ignore_permissions=True)
 		self.agent.update({"chat_access": "Guests", "tools": [{"tool": GUEST_TOOL}]})
 		self.agent.save()
 		self.manager, self.other = _ensure_manager(), _ensure_user(OTHER)

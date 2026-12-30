@@ -13,17 +13,20 @@ import frappe.utils.user
 from frappe import _
 from frappe.apps import get_default_app, get_default_path
 from frappe.core.doctype.activity_log.activity_log import add_authentication_log
+from frappe.monitor import add_data_to_monitor
 from frappe.sessions import Session, clear_sessions, delete_session, get_expiry_in_seconds
 from frappe.translate import get_language
 from frappe.twofactor import (
 	authenticate_for_2factor,
 	confirm_otp_token,
+	end_login_link_2fa,
 	get_cached_user_pass,
+	get_login_link_tmp_id,
 	should_run_2fa,
 )
 from frappe.utils import cint, date_diff, datetime, get_datetime, today
 from frappe.utils.ip_network import get_client_ip
-from frappe.utils.password import check_password, get_decrypted_password
+from frappe.utils.password import check_api_secret, check_password, get_decrypted_password
 from frappe.website.utils import get_home_page, get_role_home_page, get_role_home_page_via_hooks
 
 SAFE_HTTP_METHODS = frozenset(("GET", "HEAD", "OPTIONS", "QUERY"))
@@ -128,6 +131,9 @@ class LoginManager:
 
 		if frappe.local.request.path == "/api/method/login":
 			if self.login() is False:
+				frappe.set_user("Guest")  # nosemgrep: frappe-setuser
+				# set_user empties form_dict, and app.py finds the login handler by `cmd`
+				frappe.local.form_dict.cmd = "login"
 				return
 			self.resume = False
 		else:
@@ -145,6 +151,9 @@ class LoginManager:
 	def login(self):
 		self.run_trigger("before_login")
 
+		if login_link_tmp_id := get_login_link_tmp_id():
+			return self.login_with_link(login_link_tmp_id)
+
 		if frappe.get_system_settings("disable_user_pass_login"):
 			frappe.throw(_("Login with username and password is not allowed."), frappe.AuthenticationError)
 
@@ -157,6 +166,27 @@ class LoginManager:
 			if not confirm_otp_token(self):
 				return False
 
+		return self.finish_login()
+
+	def login_with_link(self, tmp_id: str) -> bool | None:
+		"""Finish a login that a login link started: the link stands in for the password."""
+		user = frappe.cache.get_value(f"{tmp_id}_usr", use_local_cache=False)
+		if not user:
+			end_login_link_2fa(tmp_id)
+			frappe.throw(_("This login link has expired. Ask for a new one."), frappe.AuthenticationError)
+		if not frappe.db.get_value("User", user, "enabled"):
+			self.fail("User disabled or missing", user=user)
+		self.user = user
+		frappe.clear_cache(user=self.user)
+
+		if should_run_2fa(self.user) and not confirm_otp_token(self, tmp_id=tmp_id):
+			frappe.local.response.pop("tmp_id", None)
+			return False
+
+		end_login_link_2fa(tmp_id)
+		return self.finish_login()
+
+	def finish_login(self):
 		if self.force_user_to_reset_password():
 			doc = frappe.get_doc("User", self.user)
 			doc._reset_password(send_email=True, password_expired=True)
@@ -229,6 +259,8 @@ class LoginManager:
 	def make_session(
 		self, resume: bool = False, session_end: str | None = None, audit_user: str | None = None
 	):
+		user_before_login = frappe.session.user
+
 		# start session
 		frappe.local.session_obj = Session(
 			user=self.user,
@@ -242,6 +274,8 @@ class LoginManager:
 		# reset user if changed to Guest
 		self.user = frappe.local.session_obj.user
 		frappe.local.session = frappe.local.session_obj.data
+		if user_before_login in ("", "Guest") and self.user != "Guest":
+			add_data_to_monitor(auth_method="login")
 		self.clear_active_sessions()
 		if not resume:
 			self.run_trigger("on_session_creation")
@@ -639,6 +673,10 @@ def validate_auth():
 	authorization_header = frappe.get_request_header("Authorization", "").split(" ")
 	user_before_auth = frappe.session.user
 
+	if user_before_auth not in ("", "Guest"):
+		resumed = frappe.local.login_manager.resume
+		add_data_to_monitor(auth_method="session" if resumed else "login")
+
 	if len(authorization_header) == 2:
 		validate_oauth(authorization_header)
 		validate_auth_via_api_keys(authorization_header)
@@ -693,6 +731,8 @@ def validate_oauth(authorization_header):
 		)
 		if valid:
 			frappe.set_user(frappe.db.get_value("OAuth Bearer Token", token, "user"))
+			client = frappe.db.get_value("OAuth Bearer Token", token, "client")
+			add_data_to_monitor(auth_method="oauth", oauth_client=client)
 			frappe.local.form_dict = form_dict
 	except AttributeError:
 		pass
@@ -740,14 +780,19 @@ def validate_api_key_secret(api_key, api_secret, frappe_authorization_source=Non
 	if not docname:
 		raise frappe.AuthenticationError
 	form_dict = frappe.local.form_dict
-	doc_secret = get_decrypted_password(doctype, docname, fieldname="api_secret", raise_exception=False)
-	if doc_secret and api_secret == doc_secret:
+	if doctype == "User":
+		is_valid_secret = check_api_secret(docname, api_secret)
+	else:
+		doc_secret = get_decrypted_password(doctype, docname, fieldname="api_secret", raise_exception=False)
+		is_valid_secret = doc_secret and api_secret == doc_secret
+	if is_valid_secret:
 		if doctype == "User":
 			user = frappe.db.get_value(doctype="User", filters={"api_key": api_key}, fieldname=["name"])
 		else:
 			user = frappe.db.get_value(doctype, docname, "user")
 		if frappe.local.login_manager.user in ("", "Guest"):
 			frappe.set_user(user)
+			add_data_to_monitor(auth_method="api_key", api_key_suffix=api_key[-4:])
 		frappe.local.form_dict = form_dict
 	else:
 		raise frappe.AuthenticationError
@@ -755,7 +800,10 @@ def validate_api_key_secret(api_key, api_secret, frappe_authorization_source=Non
 
 def validate_auth_via_hooks():
 	for auth_hook in frappe.get_hooks("auth_hooks", []):
+		user_before_hook = frappe.session.user
 		frappe.get_attr(auth_hook)()
+		if frappe.session.user != user_before_hook:
+			add_data_to_monitor(auth_method="hook", auth_hook=auth_hook)
 
 
 def check_request_ip():
