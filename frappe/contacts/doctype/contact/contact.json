@@ -22,6 +22,7 @@
   "cb00",
   "status",
   "salutation",
+  "department",
   "designation",
   "gender",
   "phone",
@@ -40,7 +41,6 @@
   "links",
   "is_primary_contact",
   "more_info",
-  "department",
   "unsubscribed"
  ],
  "fields": [
@@ -178,6 +178,7 @@
    "default": "0",
    "fieldname": "unsubscribed",
    "fieldtype": "Check",
+   "hidden": 1,
    "label": "Unsubscribed"
   },
   {
@@ -230,6 +231,7 @@
    "default": "0",
    "fieldname": "sync_with_google_contacts",
    "fieldtype": "Check",
+   "hidden": 1,
    "label": "Sync with Google Contacts"
   },
   {
@@ -273,7 +275,7 @@
  "image_field": "image",
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-11-23 22:46:58.446965",
+ "modified": "2026-11-23",
  "modified_by": "Administrator",
  "module": "Contacts",
  "name": "Contact",
@@ -371,16 +373,6 @@
    "print": 1,
    "read": 1,
    "report": 1,
-   "role": "Purchase User",
-   "share": 1,
-   "write": 1
-  },
-  {
-   "create": 1,
-   "email": 1,
-   "print": 1,
-   "read": 1,
-   "report": 1,
    "role": "Maintenance User",
    "share": 1,
    "write": 1
@@ -397,10 +389,8 @@
   },
   {
    "create": 1,
-   "delete": 1,
    "if_owner": 1,
    "read": 1,
-   "report": 1,
    "role": "All",
    "write": 1
   }
